@@ -1,0 +1,63 @@
+namespace logtime
+
+priv fn line(s: str) -> Option<DateTime> { parse_line(std.bytes.of_str(s)) }
+
+priv fn at(year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64) -> Option<DateTime> {
+    DateTime.new(year, month, day, hour, minute, second)
+}
+
+test "reads common timestamps" {
+    assert line("[17/12/2026 00:47:39][DEBUG] x") == at(2026, 12, 17, 0, 47, 39)
+    assert line("2026-12-17 06:55:37,123 INFO x") == at(2026, 12, 17, 6, 55, 37)
+    assert line("2026-12-17T06:55:37Z x") == at(2026, 12, 17, 6, 55, 37)
+    assert line("2026/12/17 06:55:37 x") == at(2026, 12, 17, 6, 55, 37)
+    assert line("    at org.snmp4j.Thread.run(Thread.java:1583)").is_none()
+    assert line("").is_none()
+    assert line("[31/02/2026 00:00:00] bad date").is_none()
+}
+
+test "reads what the user types" {
+    let day = at(2026, 12, 17, 0, 0, 0)
+    assert parse_target("17/12/2026 06:55", .None) == at(2026, 12, 17, 6, 55, 0)
+    assert parse_target("2026-12-17 06:55:37", .None) == at(2026, 12, 17, 6, 55, 37)
+    assert parse_target("06:55", day) == at(2026, 12, 17, 6, 55, 0)
+    assert parse_target("06:55", .None).is_none()
+    assert parse_target("hello", day).is_none()
+    assert parse_target("25:00", day).is_none()
+    assert first_time(std.bytes.of_str("junk\n[17/12/2026 00:47:39] x\n")) == at(2026, 12, 17, 0, 47, 39)
+}
+
+test "finds the first line at or after a time" {
+    // One line per second with a stack trace line after every 7th.
+    let log = std.bytes.Bytes.new()
+    let offsets = Vec.new<u64>()
+    for i in 0..3000u64 {
+        offsets.push(log.len())
+        log.push_str("2026-12-17 00:")
+        push_two(mut log, i / 60)
+        log.push_str(":")
+        push_two(mut log, i % 60)
+        log.push_str(" line with some padding text so the file is large enough\n")
+        if i % 7 == 0 {
+            log.push_str("    at some.stack.Trace(Trace.java:1)\n")
+        }
+    }
+    let data = log.view_of().to_vec()
+    let total = data.len()
+    let probes: Vec<u64> = [0, 1, 7, 999, 2999]
+    for i in probes {
+        let target = at(2026, 12, 17, 0, i / 60, i % 60)
+        let found = seek(total, target ?? DateTime { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0 }) { offset, len =>
+            let from = std.num.min(offset, total)
+            data[from..std.num.min(from + len, total)].to_vec()
+        }
+        assert found == offsets[i]
+    }
+}
+
+priv fn push_two(mut out: std.bytes.Bytes, n: u64) {
+    if n < 10 {
+        out.push_str("0")
+    }
+    out.push_u64(n)
+}

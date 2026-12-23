@@ -1,0 +1,5 @@
+/// Log timestamps and binary search by time over huge files.
+Package {
+    name: "logtime"
+    src: "."
+}

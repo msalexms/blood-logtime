@@ -1,0 +1,205 @@
+/// Log timestamps and time seeking, ported from ams-term's `logtime.rs`.
+namespace logtime
+
+/// A calendar date and time of day, without a time zone. Ordered chronologically.
+@derive(Copy, Eq, Ord, Show)
+pub struct DateTime {
+    year: u64
+    month: u64
+    day: u64
+    hour: u64
+    minute: u64
+    second: u64
+}
+
+priv const PROBE: u64 = 16384
+
+/// `.None` for dates that do not exist, such as 31 February.
+pub fn DateTime.new(year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64) -> Option<DateTime> {
+    if month < 1 || month > 12 || day < 1 || day > days_in(year, month) {
+        return .None
+    }
+    if hour > 23 || minute > 59 || second > 59 {
+        return .None
+    }
+    .Some(DateTime { year, month, day, hour, minute, second })
+}
+
+priv fn days_in(year: u64, month: u64) -> u64 {
+    if month == 2 {
+        if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 { 29 } else { 28 }
+    } else if month == 4 || month == 6 || month == 9 || month == 11 {
+        30
+    } else {
+        31
+    }
+}
+
+/// A timestamp near the start of `line`: `dd/mm/yyyy hh:mm:ss`, `yyyy-mm-dd hh:mm:ss` or
+/// `yyyy/mm/dd hh:mm:ss`, with ` ` or `T` between date and time, optionally inside `[...]`.
+pub fn parse_line(line: [u8]) -> Option<DateTime> {
+    let limit = std.num.min(line.len(), 48)
+    let start: u64 = 0
+    while start + 18 < limit {
+        if is_digit(line[start]) && start + 19 <= line.len() {
+            if at_start(line[start..start + 19]) is .Some(found) {
+                return .Some(found)
+            }
+        }
+        start += 1
+    }
+    .None
+}
+
+/// Parses exactly the 19 bytes `date time`.
+priv fn at_start(s: [u8]) -> Option<DateTime> {
+    if !(s[10] == ' ' || s[10] == 'T') || s[13] != ':' || s[16] != ':' {
+        return .None
+    }
+    let year: u64 = 0
+    let month: u64 = 0
+    let day: u64 = 0
+    if (s[4] == '-' || s[4] == '/') && s[7] == s[4] {
+        year = number(s[0..4])?
+        month = number(s[5..7])?
+        day = number(s[8..10])?
+    } else if (s[2] == '/' || s[2] == '-') && s[5] == s[2] {
+        day = number(s[0..2])?
+        month = number(s[3..5])?
+        year = number(s[6..10])?
+    } else {
+        return .None
+    }
+    DateTime.new(year, month, day, number(s[11..13])?, number(s[14..16])?, number(s[17..19])?)
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn number(s: [u8]) -> Option<u64> {
+    if s.len() == 0 || s.len() > 9 {
+        return .None
+    }
+    let n: u64 = 0
+    for c in s {
+        if !is_digit(c) {
+            return .None
+        }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// What a user types in "go to": `date time` or just a time of day, which is taken on
+/// `ref_day`. Seconds are optional.
+pub fn parse_target(input: str, ref_day: Option<DateTime>) -> Option<DateTime> {
+    let text = input.trim()
+    let bytes = std.bytes.of_str(text)
+    let split = bytes.len()
+    while split > 0 && bytes[split - 1] != ' ' && bytes[split - 1] != 'T' {
+        split -= 1
+    }
+    let time = std.bytes.of_str(text[split..text.len()])
+    let parts = split_on(time, ':', ':')
+    if parts.len() < 2 || parts.len() > 3 {
+        return .None
+    }
+    let hour = number(std.bytes.of_str(parts[0]))?
+    let minute = number(std.bytes.of_str(parts[1]))?
+    let second: u64 = 0
+    if parts.len() == 3 {
+        second = number(std.bytes.of_str(parts[2]))?
+    }
+    let date_text = if split == 0 { "" } else { text[0..split - 1].trim().clone() }
+    if date_text.is_empty() {
+        let day = ref_day?
+        return DateTime.new(day.year, day.month, day.day, hour, minute, second)
+    }
+    let d = split_on(std.bytes.of_str(date_text), '/', '-')
+    if d.len() != 3 {
+        return .None
+    }
+    let a = number(std.bytes.of_str(d[0]))?
+    let b = number(std.bytes.of_str(d[1]))?
+    let c = number(std.bytes.of_str(d[2]))?
+    if d[0].len() == 4 {
+        DateTime.new(a, b, c, hour, minute, second)
+    } else {
+        DateTime.new(c, b, a, hour, minute, second)
+    }
+}
+
+priv fn split_on(s: [u8], a: u8, b: u8) -> Vec<str> {
+    let out = Vec.new<str>()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i <= s.len() {
+        if i == s.len() || s[i] == a || s[i] == b {
+            out.push(std.text.from_utf8_lossy(s[start..i]))
+            start = i + 1
+        }
+        i += 1
+    }
+    out
+}
+
+/// First timestamp in a block of text (tells which day a log is on).
+pub fn first_time(text: [u8]) -> Option<DateTime> {
+    let at: u64 = 0
+    let lines: u64 = 0
+    while at < text.len() && lines < 2000 {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        if parse_line(text[at..end]) is .Some(found) {
+            return .Some(found)
+        }
+        at = end + 1
+        lines += 1
+    }
+    .None
+}
+
+/// Offset of the first line stamped `>= target` in a file of `total` bytes whose lines are
+/// in time order. `read(offset, len)` returns up to `len` bytes at `offset`. Lines without a
+/// timestamp (stack traces) are skipped over. Past the last line the result is the end.
+pub fn seek(total: u64, target: DateTime, read: (u64, u64) -> Vec<u8>) -> u64 {
+    let lo: u64 = 0
+    let hi = total
+    // Everything before `lo` is earlier than the target; the answer is at or before `hi`.
+    while hi - lo > PROBE * 2 {
+        let mid = lo + (hi - lo) / 2
+        let buf = read(mid, PROBE)
+        let first = std.bytes.find_byte(buf, 0, buf.len(), '\n') + 1
+        match stamped_from(buf, first, target, false) {
+            .Some((_, earlier)) => {
+                if earlier {
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+            .None => hi = mid,
+        }
+    }
+    let buf = read(lo, hi - lo + PROBE * 2)
+    let first: u64 = if lo > 0 { std.bytes.find_byte(buf, 0, buf.len(), '\n') + 1 } else { 0 }
+    match stamped_from(buf, first, target, true) {
+        .Some((pos, _)) => lo + pos,
+        .None => if total > 0 { total - 1 } else { 0 },
+    }
+}
+
+/// The first stamped line at or after `from` (with `wanted`, the first one not earlier than
+/// `target`): its position and whether it is earlier than `target`.
+priv fn stamped_from(buf: [u8], from: u64, target: DateTime, wanted: bool) -> Option<(u64, bool)> {
+    let pos = from
+    while pos < buf.len() {
+        let end = std.bytes.find_byte(buf, pos, buf.len(), '\n')
+        if parse_line(buf[pos..end]) is .Some(t) {
+            let earlier = t < target
+            if !wanted || !earlier {
+                return .Some((pos, earlier))
+            }
+        }
+        pos = end + 1
+    }
+    .None
+}
