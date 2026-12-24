@@ -6,11 +6,11 @@ Requires Blood 0.0.19. Blood is pre-alpha, so expect this library to change with
 
 ## Install
 
-In your `package.blood` (replace `OWNER` with the account that hosts the repository):
+In your `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "logtime", source: .Git { url: "https://github.com/OWNER/blood-logtime", tag: "v0.1.0" } }
+    Dep { name: "logtime", source: .Git { url: "https://github.com/msalexms/blood-logtime", tag: "v0.1.0" } }
 ]
 ```
 
