@@ -159,47 +159,81 @@ pub fn first_time(text: [u8]) -> Option<DateTime> {
 
 /// Offset of the first line stamped `>= target` in a file of `total` bytes whose lines are
 /// in time order. `read(offset, len)` returns up to `len` bytes at `offset`. Lines without a
-/// timestamp (stack traces) are skipped over. Past the last line the result is the end.
+/// timestamp (stack traces) are skipped over, however many. When every line is earlier the result is
+/// the last byte of the file, `total - 1`.
 pub fn seek(total: u64, target: DateTime, read: (u64, u64) -> Vec<u8>) -> u64 {
     let lo: u64 = 0
     let hi = total
-    // Everything before `lo` is earlier than the target; the answer is at or before `hi`.
+    // Everything stamped up to `lo` is earlier than the target, and nothing stamped after `hi`
+    // comes before `found`, which is not earlier.
+    let found = if total > 0 { total - 1 } else { 0 }
     while hi - lo > PROBE * 2 {
         let mid = lo + (hi - lo) / 2
-        let buf = read(mid, PROBE)
-        let first = std.bytes.find_byte(buf, 0, buf.len(), '\n') + 1
-        match stamped_from(buf, first, target, false) {
-            .Some((_, earlier)) => {
+        match stamped_from(mid, hi, total, target, false, read) {
+            .Some((pos, earlier)) => {
                 if earlier {
-                    lo = mid
+                    lo = pos
                 } else {
+                    found = pos
                     hi = mid
                 }
             }
             .None => hi = mid,
         }
     }
-    let buf = read(lo, hi - lo + PROBE * 2)
-    let first: u64 = if lo > 0 { std.bytes.find_byte(buf, 0, buf.len(), '\n') + 1 } else { 0 }
-    match stamped_from(buf, first, target, true) {
-        .Some((pos, _)) => lo + pos,
-        .None => if total > 0 { total - 1 } else { 0 },
+    match stamped_from(lo, hi, total, target, true, read) {
+        .Some((pos, _)) => pos,
+        .None => found,
     }
 }
 
-/// The first stamped line at or after `from` (with `wanted`, the first one not earlier than
-/// `target`): its position and whether it is earlier than `target`.
-priv fn stamped_from(buf: [u8], from: u64, target: DateTime, wanted: bool) -> Option<(u64, bool)> {
-    let pos = from
-    while pos < buf.len() {
-        let end = std.bytes.find_byte(buf, pos, buf.len(), '\n')
-        if parse_line(buf[pos..end]) is .Some(t) {
-            let earlier = t < target
-            if !wanted || !earlier {
-                return .Some((pos, earlier))
+/// The first stamped line that starts after `from` (or at 0) and not after `until` (with `wanted`,
+/// the first one not earlier than `target`): its offset and whether it is earlier than `target`.
+priv fn stamped_from(from: u64, until: u64, total: u64, target: DateTime, wanted: bool, read: (u64, u64) -> Vec<u8>) -> Option<(u64, bool)> {
+    let at = from
+    // Whether `at` is in the middle of a line, to be passed over.
+    let inside = from > 0
+    while at < total && (inside || at <= until) {
+        let buf = read(at, PROBE)
+        if buf.is_empty() {
+            return .None
+        }
+        let pos: u64 = 0
+        if inside {
+            pos = std.bytes.find_byte(buf, 0, buf.len(), '\n')
+            if pos == buf.len() {
+                if at > until {
+                    return .None
+                }
+                at += buf.len()
+                continue
+            }
+            pos += 1
+            inside = false
+        }
+        while pos < buf.len() {
+            if at + pos > until {
+                return .None
+            }
+            let end = std.bytes.find_byte(buf, pos, buf.len(), '\n')
+            if end == buf.len() && pos > 0 && at + end < total {
+                // Cut by the end of the piece: again, from its start.
+                break
+            }
+            if parse_line(buf[pos..end]) is .Some(t) {
+                let earlier = t < target
+                if !wanted || !earlier {
+                    return .Some((at + pos, earlier))
+                }
+            }
+            if end == buf.len() {
+                inside = true
+                pos = end
+            } else {
+                pos = end + 1
             }
         }
-        pos = end + 1
+        at += pos
     }
     .None
 }

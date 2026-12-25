@@ -55,6 +55,34 @@ test "finds the first line at or after a time" {
     }
 }
 
+test "stretches without a timestamp, and lines, of any length" {
+    // How many bytes without a timestamp follow each line, and whether they are on the same line.
+    let shapes: Vec<(u64, bool)> = [(100000, false), (10, false), (70000, true), (0, true), (16384, false), (200000, true), (40000, false), (0, false), (16330, true), (50000, false)]
+    let log = std.bytes.Bytes.new()
+    let offsets = Vec.new<u64>()
+    log.push_str("a heading\n")
+    for i in 0..40u64 {
+        offsets.push(log.len())
+        log.push_str("2026-12-17 00:00:")
+        push_two(mut log, i)
+        let (extra, same) = shapes[i % shapes.len()]
+        if !same { log.push_str("\n") }
+        let from = log.len()
+        while log.len() - from < extra { log.push_str(if same || (log.len() - from) % 90 < 80 { "at x.Y(Z) " } else { "at x.Y(Z)\n" }) }
+        log.push_str("\n")
+    }
+    let data = log.view_of().to_vec()
+    let total = data.len()
+    for i in 0..41u64 {
+        let .Some(target) = at(2026, 12, 17, 0, 0, i) else { continue }
+        let found = seek(total, target) { offset, len =>
+            let from = std.num.min(offset, total)
+            data[from..std.num.min(from + len, total)].to_vec()
+        }
+        assert found == (if i < 40 { offsets[i] } else { total - 1 })
+    }
+}
+
 priv fn push_two(mut out: std.bytes.Bytes, n: u64) {
     if n < 10 {
         out.push_str("0")

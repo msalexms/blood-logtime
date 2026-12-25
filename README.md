@@ -64,7 +64,7 @@ Windows and Linux. The library is pure Blood; any capability needed to read the 
 
 - Lines must be in time order.
 - Time zones and fractions of a second are ignored.
-- A stretch of about 16 KB or more without a timestamp can send the search the wrong way.
+- A long stretch without a timestamp is read whole, piece by piece.
 
 ## Development
 
